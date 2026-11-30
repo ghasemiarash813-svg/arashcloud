@@ -7,6 +7,9 @@ on:
       minutes:
         description: "How long the server stays on (max 330)"
         default: "330"
+      test:
+        description: "Smoke test: start an empty container for 2 min, save nothing"
+        default: "false"
       seed_repo:
         description: "One-time: owner/repo whose arashcloud-seed branch holds the encrypted data"
         default: ""
@@ -56,6 +59,17 @@ jobs:
           else
             echo "::warning::No saved data yet; nothing to run. Seed it first."
           fi
+      - name: Smoke test (empty, nothing saved)
+        if: ${{ inputs.test == 'true' }}
+        run: |
+          docker volume create obtest
+          docker run -d --name obtest --security-opt seccomp=seccomp.json --security-opt no-new-privileges:true \
+            --shm-size 1g -v obtest:/data ghcr.io/nightly-labs/openbot:latest
+          sleep 90
+          docker ps -a --filter name=obtest
+          docker logs --tail 60 obtest
+          docker exec obtest openbot status || true
+          docker rm -f obtest
       - name: Start OpenBot
         if: env.HAVE_DATA == '1'
         run: |
