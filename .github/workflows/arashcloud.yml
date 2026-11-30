@@ -1,0 +1,93 @@
+name: ArashCloud
+on:
+  schedule:
+    - cron: "20 3 * * *"   # 06:50 Asia/Tehran
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: "How long the server stays on (max 330)"
+        default: "330"
+      seed_repo:
+        description: "One-time: owner/repo whose arashcloud-seed branch holds the encrypted data"
+        default: ""
+concurrency:
+  group: arashcloud
+  cancel-in-progress: false
+permissions:
+  contents: read
+  actions: write
+jobs:
+  server:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare host
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq age
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          curl -fsSLO https://raw.githubusercontent.com/nightly-labs/openbot/main/docker/seccomp.json
+          docker pull -q ghcr.io/nightly-labs/openbot:latest
+          docker pull -q alpine
+          mkdir -p state
+      - name: Restore saved data
+        uses: actions/cache/restore@v4
+        with:
+          path: state
+          key: arashcloud-data-${{ github.run_id }}
+          restore-keys: arashcloud-data-
+      - name: Seed from Codespace (one time)
+        if: ${{ inputs.seed_repo != '' }}
+        run: |
+          git clone -q --depth 1 --branch arashcloud-seed "https://github.com/${{ inputs.seed_repo }}.git" seed
+          cat seed/seed.part.* > state/data.tar.gz.age
+          ls -la state
+      - name: Load data into volume
+        env:
+          OB_KEY: ${{ secrets.OB_KEY }}
+        run: |
+          docker volume create openbot-data
+          if [ -s state/data.tar.gz.age ]; then
+            umask 077; printf '%s\n' "$OB_KEY" > /tmp/ob.key
+            age -d -i /tmp/ob.key state/data.tar.gz.age > /tmp/data.tar.gz
+            docker run --rm -v openbot-data:/data -v /tmp:/in alpine tar xzf /in/data.tar.gz -C /data
+            rm -f /tmp/data.tar.gz /tmp/ob.key
+            echo "Data restored"; echo "HAVE_DATA=1" >> "$GITHUB_ENV"
+          else
+            echo "::warning::No saved data yet; nothing to run. Seed it first."
+          fi
+      - name: Start OpenBot
+        if: env.HAVE_DATA == '1'
+        run: |
+          docker run -d --name openbot \
+            --security-opt seccomp=seccomp.json --security-opt no-new-privileges:true \
+            --shm-size 1g --stop-timeout 60 -v openbot-data:/data \
+            ghcr.io/nightly-labs/openbot:latest
+          sleep 45
+          docker exec openbot openbot status || docker logs --tail 50 openbot
+      - name: Keep running
+        if: env.HAVE_DATA == '1'
+        run: |
+          M="${{ inputs.minutes }}"; [ -z "$M" ] && M=330; [ "$M" -gt 330 ] && M=330
+          END=$(( $(date +%s) + M*60 ))
+          while [ "$(date +%s)" -lt "$END" ]; do
+            if ! docker ps -q --filter name=openbot | grep -q .; then
+              echo "OpenBot stopped, restarting"; docker logs --tail 30 openbot || true; docker start openbot || true
+            fi
+            sleep 60
+          done
+      - name: Stop and save data
+        if: always() && env.HAVE_DATA == '1'
+        run: |
+          set -o pipefail
+          docker stop -t 60 openbot || true
+          docker run --rm -v openbot-data:/data alpine tar czf - -C /data . | age -r "$(cat age.pub)" > /tmp/new.age
+          mv /tmp/new.age state/data.tar.gz.age
+          echo "SAVED=1" >> "$GITHUB_ENV"
+          ls -la state
+      - name: Save data
+        if: always() && env.SAVED == '1'
+        uses: actions/cache/save@v4
+        with:
+          path: state
+          key: arashcloud-data-${{ github.run_id }}
