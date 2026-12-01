@@ -13,6 +13,12 @@ on:
       seed_repo:
         description: "One-time: owner/repo whose arashcloud-seed branch holds the encrypted data"
         default: ""
+      seed_url:
+        description: "One-time: public URL of the encrypted seed.age served from the Codespace"
+        default: ""
+      seed_sha256:
+        description: "Optional sha256 of seed.age to verify the download"
+        default: ""
 concurrency:
   group: arashcloud
   cancel-in-progress: false
@@ -44,6 +50,18 @@ jobs:
         run: |
           git clone -q --depth 1 --branch arashcloud-seed "https://github.com/${{ inputs.seed_repo }}.git" seed
           cat seed/seed.part.* > state/data.tar.gz.age
+          ls -la state
+      - name: Seed from URL (one time)
+        if: ${{ inputs.seed_url != '' }}
+        run: |
+          for i in 1 2 3 4 5; do
+            curl -fL --retry 3 -o state/data.tar.gz.age "${{ inputs.seed_url }}" && break
+            sleep 20
+          done
+          test -s state/data.tar.gz.age
+          if [ -n "${{ inputs.seed_sha256 }}" ]; then
+            echo "${{ inputs.seed_sha256 }}  state/data.tar.gz.age" | sha256sum -c -
+          fi
           ls -la state
       - name: Load data into volume
         env:
