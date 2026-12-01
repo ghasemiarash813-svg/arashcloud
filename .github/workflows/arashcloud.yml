@@ -123,3 +123,15 @@ jobs:
         with:
           path: state
           key: arashcloud-data-${{ github.run_id }}
+      - name: Chain next run (covers routines until ~23:30 Tehran)
+        if: always() && env.SAVED == '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          H=$(TZ=Asia/Tehran date +%H%M)
+          if [ "$H" -ge 0600 ] && [ "$H" -le 1830 ]; then
+            gh workflow run arashcloud.yml -R "${{ github.repository }}" -f minutes=330
+            echo "Next run dispatched at Tehran $H"
+          else
+            echo "Day window over (Tehran $H); next start is the 06:50 schedule"
+          fi
