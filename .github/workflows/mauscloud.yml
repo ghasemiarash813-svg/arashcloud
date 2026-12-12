@@ -69,6 +69,8 @@ jobs:
           openmausbot browser install >> /tmp/browser.log 2>&1 || tail -n 20 /tmp/browser.log
           openmausbot browser status || true
       - name: Start MausBot
+        env:
+          COMPOSIO_API_KEY: ${{ secrets.COMPOSIO_API_KEY }}
         run: |
           openmausbot access add "$OWNER_EMAIL" || true
           nohup openmausbot serve --tunnel --label ArashCloud-Maus > /tmp/maus.log 2>&1 &
