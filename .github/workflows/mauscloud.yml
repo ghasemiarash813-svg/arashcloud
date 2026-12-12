@@ -139,7 +139,7 @@ jobs:
         run: |
           H=$(TZ=Asia/Tehran date +%H%M)
           if [ "$H" -ge 0600 ] && [ "$H" -le 1830 ]; then
-            gh workflow run mauscloud.yml -R "${{ github.repository }}" -f minutes=330 -f pair=false
+            gh workflow run mauscloud.yml -R "${{ github.repository }}" -f minutes=330 -f pair=true
             echo "Next run dispatched at Tehran $H"
           else
             echo "Day window over (Tehran $H); next start is the 06:55 schedule"
