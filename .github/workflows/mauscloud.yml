@@ -68,12 +68,6 @@ jobs:
           sudo env "PATH=$PATH" openmausbot browser install --with-deps > /tmp/browser.log 2>&1 || tail -n 20 /tmp/browser.log
           openmausbot browser install >> /tmp/browser.log 2>&1 || tail -n 20 /tmp/browser.log
           openmausbot browser status || true
-      - name: AI engine (Groq)
-        env:
-          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
-        run: |
-          if [ -n "$GROQ_API_KEY" ]; then openmausbot engine set groq --key-env GROQ_API_KEY || true; else echo "No GROQ_API_KEY secret"; fi
-          openmausbot engine list || true
       - name: Start MausBot
         run: |
           openmausbot access add "$OWNER_EMAIL" || true
@@ -85,6 +79,13 @@ jobs:
           tail -n 40 /tmp/maus.log | grep -viE "code|pair#" || true
           openmausbot account status || true
           openmausbot devices || true
+      - name: AI engine (Groq)
+        env:
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+        run: |
+          openmausbot login || true
+          if [ -n "$GROQ_API_KEY" ]; then openmausbot engine set groq --key-env GROQ_API_KEY || true; else echo "No GROQ_API_KEY secret"; fi
+          openmausbot engine list || true
       - name: Pairing code (encrypted)
         if: ${{ inputs.pair == 'true' }}
         run: |
