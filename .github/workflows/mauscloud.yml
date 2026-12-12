@@ -10,6 +10,9 @@ on:
       chain:
         description: "Dispatch the next run when this one ends"
         default: "true"
+      pair:
+        description: "Mint a 24h pairing code, saved encrypted as an artifact"
+        default: "false"
 concurrency:
   group: mauscloud
   cancel-in-progress: false
@@ -67,6 +70,18 @@ jobs:
           done
           tail -n 40 /tmp/maus.log | grep -viE "code|pair#" || true
           openmausbot account status || true
+      - name: Pairing code (encrypted)
+        if: ${{ inputs.pair == 'true' }}
+        run: |
+          openmausbot pair --label iPhone --ttl 24h 2>&1 | age -r "$(cat age.pub)" > /tmp/pair.age
+          ls -la /tmp/pair.age
+      - name: Upload pairing code
+        if: ${{ inputs.pair == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: pair
+          path: /tmp/pair.age
+          retention-days: 1
       - name: Keep running
         run: |
           M="${{ inputs.minutes }}"; [ -z "$M" ] && M=330; [ "$M" -gt 330 ] && M=330
@@ -107,7 +122,7 @@ jobs:
         run: |
           H=$(TZ=Asia/Tehran date +%H%M)
           if [ "$H" -ge 0600 ] && [ "$H" -le 1830 ]; then
-            gh workflow run mauscloud.yml -R "${{ github.repository }}" -f minutes=330
+            gh workflow run mauscloud.yml -R "${{ github.repository }}" -f minutes=330 -f pair=false
             echo "Next run dispatched at Tehran $H"
           else
             echo "Day window over (Tehran $H); next start is the 06:55 schedule"
