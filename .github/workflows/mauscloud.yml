@@ -1,0 +1,114 @@
+name: MausCloud
+on:
+  schedule:
+    - cron: "25 3 * * *"   # 06:55 Asia/Tehran
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: "How long the server stays on (max 330)"
+        default: "330"
+      chain:
+        description: "Dispatch the next run when this one ends"
+        default: "true"
+concurrency:
+  group: mauscloud
+  cancel-in-progress: false
+permissions:
+  contents: read
+  actions: write
+env:
+  OMB_VERSION: "0.1.203"
+  OMB_TELEMETRY: "0"
+  DO_NOT_TRACK: "1"
+  OWNER_EMAIL: ghasemiarash813@gmail.com
+jobs:
+  server:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Prepare host
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq age
+          npm install --global --prefix "$HOME/.local" "openmausbot@${OMB_VERSION}"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          mkdir -p state
+      - name: Restore saved data
+        uses: actions/cache/restore@v4
+        with:
+          path: state
+          key: mauscloud-data-${{ github.run_id }}
+          restore-keys: mauscloud-data-
+      - name: Load data
+        env:
+          OB_KEY: ${{ secrets.OB_KEY }}
+        run: |
+          umask 077; printf '%s\n' "$OB_KEY" > /tmp/ob.key
+          if [ -s state/home.tar.gz.age ]; then
+            age -d -i /tmp/ob.key state/home.tar.gz.age | tar xzf - -C "$HOME"
+            echo "Restored saved data"
+          else
+            mkdir -p "$HOME/.openmausbot"
+            age -d -i /tmp/ob.key seed/maus-seed.age | tar xzf - -C "$HOME/.openmausbot"
+            echo "First run: seeded tunnel account"
+          fi
+          rm -f /tmp/ob.key
+          ls -la "$HOME/.openmausbot"
+      - name: Start MausBot
+        run: |
+          openmausbot access add "$OWNER_EMAIL" || true
+          nohup openmausbot serve --tunnel --label ArashCloud-Maus > /tmp/maus.log 2>&1 &
+          for i in $(seq 1 40); do
+            grep -q "tunnel: live" /tmp/maus.log && break
+            sleep 5
+          done
+          tail -n 40 /tmp/maus.log | grep -viE "code|pair#" || true
+          openmausbot account status || true
+      - name: Keep running
+        run: |
+          M="${{ inputs.minutes }}"; [ -z "$M" ] && M=330; [ "$M" -gt 330 ] && M=330
+          END=$(( $(date +%s) + M*60 ))
+          while [ "$(date +%s)" -lt "$END" ]; do
+            if ! pgrep -f "openmausbot serve" > /dev/null; then
+              echo "MausBot stopped, restarting"; tail -n 20 /tmp/maus.log | grep -viE "code|pair#" || true
+              nohup openmausbot serve --tunnel --label ArashCloud-Maus >> /tmp/maus.log 2>&1 &
+            fi
+            sleep 60
+          done
+      - name: Stop and save data
+        if: always()
+        run: |
+          set -o pipefail
+          pkill -INT -f "openmausbot serve" || true
+          sleep 20; pkill -9 -f "openmausbot serve" || true; pkill -f cloudflared || true
+          cd "$HOME"
+          P=".openmausbot"
+          for d in .claude .claude.json .codex .cursor .grok .copilot .config/opencode .local/share/opencode .omp .vibe .agent-browser; do
+            [ -e "$d" ] && P="$P $d"
+          done
+          echo "Saving: $P"
+          tar czf - --exclude='.openmausbot/cloudflared*' $P | age -r "$(cat "$GITHUB_WORKSPACE/age.pub")" > /tmp/new.age
+          mv /tmp/new.age "$GITHUB_WORKSPACE/state/home.tar.gz.age"
+          echo "SAVED=1" >> "$GITHUB_ENV"
+          ls -la "$GITHUB_WORKSPACE/state"
+      - name: Save data
+        if: always() && env.SAVED == '1'
+        uses: actions/cache/save@v4
+        with:
+          path: state
+          key: mauscloud-data-${{ github.run_id }}
+      - name: Chain next run (until ~23:30 Tehran)
+        if: always() && env.SAVED == '1' && inputs.chain != 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          H=$(TZ=Asia/Tehran date +%H%M)
+          if [ "$H" -ge 0600 ] && [ "$H" -le 1830 ]; then
+            gh workflow run mauscloud.yml -R "${{ github.repository }}" -f minutes=330
+            echo "Next run dispatched at Tehran $H"
+          else
+            echo "Day window over (Tehran $H); next start is the 06:55 schedule"
+          fi
