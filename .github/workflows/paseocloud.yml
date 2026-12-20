@@ -61,9 +61,10 @@ jobs:
       - name: Start Paseo
         env:
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          GOOGLE_GENERATIVE_AI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
           git config --global user.email "arash@paseo.local"; git config --global user.name "Arash"
-          nohup env GROQ_API_KEY="$GROQ_API_KEY" paseo daemon run > /tmp/paseo.log 2>&1 &
+          nohup paseo daemon run > /tmp/paseo.log 2>&1 &
           for i in $(seq 1 30); do paseo daemon status > /dev/null 2>&1 && break; sleep 3; done
           paseo daemon status | grep -viE "offer|pair" || true
           paseo daemon config get daemon.relay 2>/dev/null || true
@@ -71,6 +72,7 @@ jobs:
       - name: Keep running
         env:
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          GOOGLE_GENERATIVE_AI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GH_TOKEN: ${{ github.token }}
         run: |
           LAST=$(date +%s)
@@ -79,7 +81,7 @@ jobs:
           while [ "$(date +%s)" -lt "$END" ]; do
             if ! paseo daemon status > /dev/null 2>&1; then
               echo "Paseo stopped, restarting"
-              nohup env GROQ_API_KEY="$GROQ_API_KEY" paseo daemon run >> /tmp/paseo.log 2>&1 &
+              nohup paseo daemon run >> /tmp/paseo.log 2>&1 &
             fi
             if [ $(( $(date +%s) - LAST )) -ge 3600 ]; then
               bash "$GITHUB_WORKSPACE/scripts/pack-paseo.sh" || echo "hourly save failed"
