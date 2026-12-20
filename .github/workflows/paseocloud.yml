@@ -1,0 +1,110 @@
+name: PaseoCloud
+on:
+  schedule:
+    - cron: "30 3 * * *"   # 07:00 Asia/Tehran
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: "How long the server stays on (max 330)"
+        default: "330"
+      chain:
+        description: "Dispatch the next run when this one ends"
+        default: "true"
+concurrency:
+  group: paseocloud
+  cancel-in-progress: false
+permissions:
+  contents: write
+  actions: write
+env:
+  PASEO_VERSION: "0.22.1"
+  OPENCODE_VERSION: "1.19.6"
+jobs:
+  server:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Prepare host
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq age
+          npm install --global --prefix "$HOME/.local" "@getpaseo/cli@${PASEO_VERSION}" "opencode-ai@${OPENCODE_VERSION}" > /tmp/npm.log 2>&1 || { tail -n 30 /tmp/npm.log; exit 1; }
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Load data
+        env:
+          OB_KEY: ${{ secrets.OB_KEY }}
+        run: |
+          umask 077; printf '%s\n' "$OB_KEY" > /tmp/ob.key
+          if git fetch -q --depth 1 origin paseo-state 2>/dev/null && git show FETCH_HEAD:home.tar.gz.age > /tmp/state.age 2>/dev/null && [ -s /tmp/state.age ]; then
+            age -d -i /tmp/ob.key /tmp/state.age | tar xzf - -C "$HOME"
+            echo "Restored saved data"
+          else
+            age -d -i /tmp/ob.key seed/paseo-seed.age | tar xzf - -C "$HOME"
+            echo "First run: seeded Paseo identity"
+          fi
+          rm -f /tmp/ob.key /tmp/state.age
+          mkdir -p "$HOME/code" "$HOME/.config/opencode"
+          if [ ! -f "$HOME/.config/opencode/opencode.json" ]; then
+            cat > "$HOME/.config/opencode/opencode.json" <<'EOF'
+          {
+            "$schema": "https://opencode.ai/config.json",
+            "model": "groq/openai/gpt-oss-120b"
+          }
+          EOF
+          fi
+          if [ ! -d "$HOME/code/hello/.git" ]; then
+            mkdir -p "$HOME/code/hello" && cd "$HOME/code/hello" && git init -q && git config user.email "arash@paseo.local" && git config user.name "Arash" && echo "# Arash's first project" > README.md && git add . && git commit -qm init
+          fi
+      - name: Start Paseo
+        env:
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+        run: |
+          git config --global user.email "arash@paseo.local"; git config --global user.name "Arash"
+          nohup env GROQ_API_KEY="$GROQ_API_KEY" paseo daemon run > /tmp/paseo.log 2>&1 &
+          for i in $(seq 1 30); do paseo daemon status > /dev/null 2>&1 && break; sleep 3; done
+          paseo daemon status | grep -viE "offer|pair" || true
+          paseo daemon config get daemon.relay 2>/dev/null || true
+          opencode --version || true
+      - name: Keep running
+        env:
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          LAST=$(date +%s)
+          M="${{ inputs.minutes }}"; [ -z "$M" ] && M=330; [ "$M" -gt 330 ] && M=330
+          END=$(( $(date +%s) + M*60 ))
+          while [ "$(date +%s)" -lt "$END" ]; do
+            if ! paseo daemon status > /dev/null 2>&1; then
+              echo "Paseo stopped, restarting"
+              nohup env GROQ_API_KEY="$GROQ_API_KEY" paseo daemon run >> /tmp/paseo.log 2>&1 &
+            fi
+            if [ $(( $(date +%s) - LAST )) -ge 3600 ]; then
+              bash "$GITHUB_WORKSPACE/scripts/pack-paseo.sh" || echo "hourly save failed"
+              LAST=$(date +%s)
+            fi
+            sleep 60
+          done
+      - name: Stop and save data
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          paseo daemon stop --timeout 20 || true
+          sleep 5; pkill -9 -f "paseo" || true
+          bash "$GITHUB_WORKSPACE/scripts/pack-paseo.sh"
+          echo "SAVED=1" >> "$GITHUB_ENV"
+      - name: Chain next run (until ~23:30 Tehran)
+        if: always() && env.SAVED == '1' && inputs.chain != 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          H=$(TZ=Asia/Tehran date +%H%M)
+          if [ "$H" -ge 0600 ] && [ "$H" -le 1830 ]; then
+            gh workflow run paseocloud.yml -R "${{ github.repository }}" -f minutes=330
+            echo "Next run dispatched at Tehran $H"
+          else
+            echo "Day window over (Tehran $H); next start is the 07:00 schedule"
+          fi
